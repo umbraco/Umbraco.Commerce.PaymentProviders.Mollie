@@ -56,6 +56,7 @@ namespace Umbraco.Commerce.PaymentProviders.Mollie.Tests
 
             await NewProvider().CloseOpenPaymentAsync(NewContext(OldPaymentId));
 
+            Assert.That(_mollie.Calls, Has.Count.EqualTo(2));
             Assert.That(_mollie.Calls.Select(c => c.Authorization), Is.All.EqualTo("Bearer " + TestKey));
         }
 
@@ -236,6 +237,7 @@ namespace Umbraco.Commerce.PaymentProviders.Mollie.Tests
 
             await NewProvider().GenerateFormAsync(NewContext(OldPaymentId));
 
+            Assert.That(_mollie.Calls.Where(c => c.Url == PaymentUrl).ToList(), Has.Count.EqualTo(2));
             Assert.That(_mollie.Calls.Where(c => c.Url == PaymentUrl).Select(c => c.Authorization), Is.All.EqualTo("Bearer " + TestKey));
         }
 
@@ -293,6 +295,33 @@ namespace Umbraco.Commerce.PaymentProviders.Mollie.Tests
             Assert.That(result.Form.Action, Is.EqualTo("https://www.mollie.com/checkout/tr_new"));
             Assert.That(_logger.Entries.Count(e => e.Method == "Warn" && e.Args.Contains("..") && e.Args.Contains(OrderNumber)), Is.EqualTo(1));
             Assert.That(_mollie.Calls.Select(c => c.Method), Is.EqualTo(new[] { "POST" }));
+        }
+
+        [Test]
+        public async Task Given_A_Timeout_On_The_Old_Payment_When_A_New_Form_Is_Built_Then_A_Warning_Is_Logged_And_The_Form_Is_Still_Built()
+        {
+            // HttpClient reports its own timeout as a TaskCanceledException while the caller's token is not cancelled.
+            _mollie.ThrowOn("GET " + PaymentUrl, new TaskCanceledException("The request timed out"));
+            _mollie.Respond("POST", "https://api.mollie.com/v2/payments", HttpStatusCode.Created, PaymentJson("tr_new", cancelable: true));
+
+            PaymentFormResult result = await NewProvider().GenerateFormAsync(NewContext(OldPaymentId));
+
+            Assert.That(result.Form.Action, Is.EqualTo("https://www.mollie.com/checkout/tr_new"));
+            Assert.That(_mollie.Calls.Select(c => c.Method), Is.EqualTo(new[] { "GET", "POST" }));
+            Assert.That(_logger.Entries.Count(e => e.Method == "Warn" && e.Args.Contains(OldPaymentId) && e.Args.Contains(OrderNumber)), Is.EqualTo(1));
+        }
+
+        [Test]
+        public void Given_The_Caller_Token_Is_Cancelled_When_A_New_Form_Is_Built_Then_The_Cancellation_Propagates()
+        {
+            _mollie.Respond("GET", PaymentUrl, HttpStatusCode.OK, PaymentJson(OldPaymentId, cancelable: true));
+            _mollie.Respond("POST", "https://api.mollie.com/v2/payments", HttpStatusCode.Created, PaymentJson("tr_new", cancelable: true));
+            using var cts = new CancellationTokenSource();
+            cts.Cancel();
+
+            Assert.CatchAsync<OperationCanceledException>(() => NewProvider().GenerateFormAsync(NewContext(OldPaymentId), cts.Token));
+            Assert.That(_logger.Entries.Any(e => e.Method == "Warn"), Is.False);
+            Assert.That(_mollie.Calls.Select(c => c.Method), Does.Not.Contain("POST"));
         }
 
         private void QueueFormResponses(bool? oldCancelable)
@@ -363,6 +392,10 @@ namespace Umbraco.Commerce.PaymentProviders.Mollie.Tests
             // Cancels the token while this call is in flight, then waits: the call only ends if it was given that token.
             public (int Call, CancellationTokenSource Source)? CancelDuringCall { get; set; }
 
+            private readonly Dictionary<string, Exception> _throws = [];
+
+            public void ThrowOn(string methodAndUrl, Exception exception) => _throws[methodAndUrl] = exception;
+
             public void Respond(string method, string url, HttpStatusCode status, string body) => _script[method + " " + url] = (status, body);
 
             public void RespondAny(HttpStatusCode status, string body) => _any = (status, body);
@@ -378,6 +411,11 @@ namespace Umbraco.Commerce.PaymentProviders.Mollie.Tests
                     await cancelDuring.Source.CancelAsync();
                     await Task.Delay(TimeSpan.FromSeconds(5), cancellationToken);
                     throw new InvalidOperationException("The cancellation token did not reach the call");
+                }
+
+                if (_throws.TryGetValue(method + " " + url, out Exception? toThrow))
+                {
+                    throw toThrow;
                 }
 
                 (HttpStatusCode Status, string Body) response = _script.TryGetValue(method + " " + url, out var scripted)

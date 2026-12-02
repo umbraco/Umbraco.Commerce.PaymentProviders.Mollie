@@ -404,7 +404,7 @@ namespace Umbraco.Commerce.PaymentProviders.Mollie
             {
                 await CancelStoredPaymentAsync(ctx, cancellationToken);
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
             {
                 _logger.Warn(ex, "Failed to cancel Mollie payment {MolliePaymentId} for order {OrderNumber} before creating a new one", ctx.Order.Properties[MolliePaymentIdProperty]?.Value, ctx.Order.OrderNumber);
             }
