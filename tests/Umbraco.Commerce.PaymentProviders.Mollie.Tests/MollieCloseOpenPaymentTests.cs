@@ -126,13 +126,15 @@ namespace Umbraco.Commerce.PaymentProviders.Mollie.Tests
         }
 
         [Test]
-        public async Task Given_A_Payment_That_Is_Not_Cancelable_When_Closing_Then_Information_Names_The_Order_And_Payment()
+        public async Task Given_A_Payment_That_Is_Not_Cancelable_When_Closing_Then_Information_Names_The_Order_And_Not_The_Payment()
         {
             _mollie.Respond("GET", PaymentUrl, HttpStatusCode.OK, PaymentJson(OldPaymentId, cancelable: false));
 
             await NewProvider().CloseOpenPaymentAsync(NewContext(OldPaymentId));
 
-            Assert.That(_logger.Entries.Count(e => e.Method == "Info" && e.Args.Contains(OldPaymentId) && e.Args.Contains(OrderNumber)), Is.EqualTo(1));
+            Assert.That(_logger.Entries.Count(e => e.Method == "Info" && e.Args.Contains(OrderNumber)), Is.EqualTo(1));
+            AssertPaymentIdOnlyLoggedAtDebug(OldPaymentId);
+            Assert.That(_logger.Entries.Any(e => e.Method == "Debug" && e.Args.Contains(OldPaymentId)), Is.True);
         }
 
         [Test]
@@ -143,7 +145,8 @@ namespace Umbraco.Commerce.PaymentProviders.Mollie.Tests
 
             await NewProvider().CloseOpenPaymentAsync(NewContext(OldPaymentId));
 
-            Assert.That(_logger.Entries.Count(e => e.Method == "Info" && e.Args.Contains(OldPaymentId) && e.Args.Contains(OrderNumber)), Is.EqualTo(1));
+            Assert.That(_logger.Entries.Count(e => e.Method == "Info" && e.Args.Contains(OrderNumber)), Is.EqualTo(1));
+            AssertPaymentIdOnlyLoggedAtDebug(OldPaymentId);
         }
 
         [Test]
@@ -154,7 +157,8 @@ namespace Umbraco.Commerce.PaymentProviders.Mollie.Tests
 
             await NewProvider().CloseOpenPaymentAsync(NewContext(OldPaymentId));
 
-            Assert.That(_logger.Entries.Count(e => e.Method == "Info" && e.Args.Contains(OldPaymentId)), Is.EqualTo(1));
+            Assert.That(_logger.Entries.Count(e => e.Method == "Info" && e.Args.Contains(OrderNumber)), Is.EqualTo(1));
+            AssertPaymentIdOnlyLoggedAtDebug(OldPaymentId);
         }
 
         [Test]
@@ -165,7 +169,8 @@ namespace Umbraco.Commerce.PaymentProviders.Mollie.Tests
             await NewProvider().CloseOpenPaymentAsync(NewContext(OldPaymentId));
 
             Assert.That(_mollie.Calls.Select(c => c.Method), Is.EqualTo(new[] { "GET" }));
-            Assert.That(_logger.Entries.Count(e => e.Method == "Info" && e.Args.Contains(OldPaymentId) && e.Args.Contains(OrderNumber)), Is.EqualTo(1));
+            Assert.That(_logger.Entries.Count(e => e.Method == "Info" && e.Args.Contains(OrderNumber)), Is.EqualTo(1));
+            AssertPaymentIdOnlyLoggedAtDebug(OldPaymentId);
         }
 
         // Scenario: any other failure is not "nothing to close"
@@ -275,14 +280,29 @@ namespace Umbraco.Commerce.PaymentProviders.Mollie.Tests
         }
 
         [Test]
-        public async Task Given_A_Failed_Cancel_When_A_New_Form_Is_Built_Then_A_Warning_Names_The_Order_And_The_Payment()
+        public async Task Given_A_Failed_Cancel_When_A_New_Form_Is_Built_Then_A_Warning_Names_The_Order_And_Not_The_Payment()
         {
             _mollie.Respond("GET", PaymentUrl, HttpStatusCode.InternalServerError, ErrorJson(500));
             _mollie.Respond("POST", "https://api.mollie.com/v2/payments", HttpStatusCode.Created, PaymentJson("tr_new", cancelable: true));
 
             await NewProvider().GenerateFormAsync(NewContext(OldPaymentId));
 
-            Assert.That(_logger.Entries.Count(e => e.Method == "Warn" && e.Args.Contains(OldPaymentId) && e.Args.Contains(OrderNumber)), Is.EqualTo(1));
+            Assert.That(_logger.Entries.Count(e => e.Method == "Warn" && e.Args.Contains(OrderNumber)), Is.EqualTo(1));
+            AssertPaymentIdOnlyLoggedAtDebug(OldPaymentId);
+            Assert.That(_logger.Entries.Any(e => e.Method == "Debug" && e.Args.Contains(OldPaymentId)), Is.True);
+        }
+
+        [Test]
+        public async Task Given_A_Failure_Whose_Text_Carries_The_Payment_Id_When_A_New_Form_Is_Built_Then_The_Warning_Does_Not_Carry_It()
+        {
+            _mollie.ThrowOn("GET " + PaymentUrl, new HttpRequestException("Connection failed for " + PaymentUrl));
+            _mollie.Respond("POST", "https://api.mollie.com/v2/payments", HttpStatusCode.Created, PaymentJson("tr_new", cancelable: true));
+
+            await NewProvider().GenerateFormAsync(NewContext(OldPaymentId));
+
+            Assert.That(_logger.Entries.Count(e => e.Method == "Warn" && e.Args.Contains(OrderNumber)), Is.EqualTo(1));
+            AssertPaymentIdOnlyLoggedAtDebug(OldPaymentId);
+            Assert.That(_logger.Entries.Any(e => e.Method == "Debug" && e.Args.Any(a => a is Exception)), Is.True);
         }
 
         [Test]
@@ -293,7 +313,8 @@ namespace Umbraco.Commerce.PaymentProviders.Mollie.Tests
             PaymentFormResult result = await NewProvider().GenerateFormAsync(NewContext(".."));
 
             Assert.That(result.Form.Action, Is.EqualTo("https://www.mollie.com/checkout/tr_new"));
-            Assert.That(_logger.Entries.Count(e => e.Method == "Warn" && e.Args.Contains("..") && e.Args.Contains(OrderNumber)), Is.EqualTo(1));
+            Assert.That(_logger.Entries.Count(e => e.Method == "Warn" && e.Args.Contains(OrderNumber)), Is.EqualTo(1));
+            AssertPaymentIdOnlyLoggedAtDebug("..");
             Assert.That(_mollie.Calls.Select(c => c.Method), Is.EqualTo(new[] { "POST" }));
         }
 
@@ -308,7 +329,8 @@ namespace Umbraco.Commerce.PaymentProviders.Mollie.Tests
 
             Assert.That(result.Form.Action, Is.EqualTo("https://www.mollie.com/checkout/tr_new"));
             Assert.That(_mollie.Calls.Select(c => c.Method), Is.EqualTo(new[] { "GET", "POST" }));
-            Assert.That(_logger.Entries.Count(e => e.Method == "Warn" && e.Args.Contains(OldPaymentId) && e.Args.Contains(OrderNumber)), Is.EqualTo(1));
+            Assert.That(_logger.Entries.Count(e => e.Method == "Warn" && e.Args.Contains(OrderNumber)), Is.EqualTo(1));
+            AssertPaymentIdOnlyLoggedAtDebug(OldPaymentId);
         }
 
         [Test]
@@ -521,6 +543,17 @@ namespace Umbraco.Commerce.PaymentProviders.Mollie.Tests
                 var state = Create<PaymentMethodState>(Guid.NewGuid(), "mollie");
                 return Create<PaymentMethodReadOnly>(state);
             }
+        }
+
+        // Arguments are compared by equality elsewhere, so check their text here, which covers exceptions and their inner exceptions.
+        private void AssertPaymentIdOnlyLoggedAtDebug(string paymentId)
+        {
+            IEnumerable<string> aboveDebug = _logger.Entries
+                .Where(e => e.Method != "Debug")
+                .SelectMany(e => e.Args)
+                .Select(a => a?.ToString() ?? string.Empty);
+
+            Assert.That(aboveDebug.Where(text => text.Contains(paymentId)), Is.Empty);
         }
 
         private class CapturingLogger : DispatchProxy

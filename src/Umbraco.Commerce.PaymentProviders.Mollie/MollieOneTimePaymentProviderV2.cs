@@ -406,7 +406,9 @@ namespace Umbraco.Commerce.PaymentProviders.Mollie
             }
             catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
             {
-                _logger.Warn(ex, "Failed to cancel Mollie payment {MolliePaymentId} for order {OrderNumber} before creating a new one", ctx.Order.Properties[MolliePaymentIdProperty]?.Value, ctx.Order.OrderNumber);
+                _logger.Warn("Failed to cancel the previous Mollie payment for order {OrderNumber} ({ProviderAlias}) before creating a new one", ctx.Order.OrderNumber, Alias);
+                // The exception text can carry the payment id in the request URL, so it is only logged at Debug.
+                _logger.Debug("Mollie payment {MolliePaymentId} for order {OrderNumber} could not be cancelled: {Error}", ctx.Order.Properties[MolliePaymentIdProperty]?.Value, ctx.Order.OrderNumber, ex);
             }
 
             PaymentResponse molliePaymentResult = (await molliePaymentClient.CreatePaymentAsync(molliePaymentRequest, false, cancellationToken)).EnsureSuccess();
@@ -481,7 +483,10 @@ namespace Umbraco.Commerce.PaymentProviders.Mollie
         }
 
         private void LogNothingToCancel(PaymentProviderContext<MollieOneTimeSettingsV2> context, string molliePaymentId, string reason)
-            => _logger.Info("Mollie payment {MolliePaymentId} for order {OrderNumber} was not cancelled: {Reason}", molliePaymentId, context.Order.OrderNumber, reason);
+        {
+            _logger.Info("The previous Mollie payment for order {OrderNumber} ({ProviderAlias}) was not cancelled: {Reason}", context.Order.OrderNumber, Alias, reason);
+            _logger.Debug("Mollie payment {MolliePaymentId} for order {OrderNumber} was not cancelled: {Reason}", molliePaymentId, context.Order.OrderNumber, reason);
+        }
 
         public override async Task<CallbackResult> ProcessCallbackAsync(PaymentProviderContext<MollieOneTimeSettingsV2> context, CancellationToken cancellationToken = default)
         {
