@@ -3,6 +3,7 @@ using System.Net;
 using System.Reflection;
 using System.Text;
 using Mollie.Api.Client;
+using Mollie.Api.Models;
 using Mollie.Api.Models.Payment.Request;
 using NUnit.Framework;
 using Umbraco.Commerce.Common;
@@ -193,6 +194,30 @@ namespace Umbraco.Commerce.PaymentProviders.Mollie.Tests
             _mollie.Respond("DELETE", PaymentUrl, status, ErrorJson((int)status));
 
             Assert.ThrowsAsync<MollieApiException>(() => NewProvider().CloseOpenPaymentAsync(NewContext(OldPaymentId)));
+        }
+
+        // The status is nullable ("if available"): a result without one is not "nothing to cancel", and reading it must not throw.
+        [Test]
+        public void Given_A_Result_Without_A_Status_Then_It_Is_Not_Nothing_To_Cancel()
+        {
+            var result = new MollieResult { Success = false, HttpStatusCode = null };
+
+            Assert.That(() => MollieOneTimePaymentProviderV2.IsNotFound(result), Throws.Nothing);
+            Assert.That(MollieOneTimePaymentProviderV2.IsNotFound(result), Is.False);
+            Assert.That(() => MollieOneTimePaymentProviderV2.IsNotFoundOrUnprocessable(result), Throws.Nothing);
+            Assert.That(MollieOneTimePaymentProviderV2.IsNotFoundOrUnprocessable(result), Is.False);
+        }
+
+        [TestCase(HttpStatusCode.NotFound, true, true)]
+        [TestCase(HttpStatusCode.UnprocessableEntity, false, true)]
+        [TestCase(HttpStatusCode.Gone, false, false)]
+        [TestCase(HttpStatusCode.InternalServerError, false, false)]
+        public void Given_A_Status_Then_Only_The_Documented_Ones_Are_Nothing_To_Cancel(HttpStatusCode status, bool notFound, bool notFoundOrUnprocessable)
+        {
+            var result = new MollieResult { Success = false, HttpStatusCode = status };
+
+            Assert.That(MollieOneTimePaymentProviderV2.IsNotFound(result), Is.EqualTo(notFound));
+            Assert.That(MollieOneTimePaymentProviderV2.IsNotFoundOrUnprocessable(result), Is.EqualTo(notFoundOrUnprocessable));
         }
 
         // Scenario: the stored id is not a plain path segment

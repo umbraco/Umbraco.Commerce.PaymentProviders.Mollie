@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Net;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Http;
@@ -457,7 +458,7 @@ namespace Umbraco.Commerce.PaymentProviders.Mollie
             using PaymentClient molliePaymentClient = CreatePaymentClient(context.Settings.TestMode ? context.Settings.TestApiKey : context.Settings.LiveApiKey);
 
             MollieResult<PaymentResponse> getResult = await molliePaymentClient.GetPaymentAsync(pathSegment, cancellationToken: cancellationToken);
-            if ((int)getResult.HttpStatusCode == 404)
+            if (IsNotFound(getResult))
             {
                 // Documented: "No entity with this ID exists".
                 LogNothingToCancel(context, molliePaymentId, "Mollie has no such payment");
@@ -472,7 +473,7 @@ namespace Umbraco.Commerce.PaymentProviders.Mollie
             }
 
             MollieResult cancelResult = await molliePaymentClient.CancelPaymentAsync(pathSegment, cancellationToken: cancellationToken);
-            if ((int)cancelResult.HttpStatusCode is 404 or 422)
+            if (IsNotFoundOrUnprocessable(cancelResult))
             {
                 // Documented: 404 "No entity with this ID exists", 422 "...a payment that can no longer be canceled".
                 LogNothingToCancel(context, molliePaymentId, "Mollie answered that the payment can't be cancelled");
@@ -481,6 +482,12 @@ namespace Umbraco.Commerce.PaymentProviders.Mollie
 
             cancelResult.EnsureSuccess();
         }
+
+        // The status is nullable ("if available"). A result without one is not "nothing to cancel", so its failure surfaces.
+        internal static bool IsNotFound(MollieResult result) => result.HttpStatusCode == HttpStatusCode.NotFound;
+
+        internal static bool IsNotFoundOrUnprocessable(MollieResult result)
+            => result.HttpStatusCode is HttpStatusCode.NotFound or HttpStatusCode.UnprocessableEntity;
 
         private void LogNothingToCancel(PaymentProviderContext<MollieOneTimeSettingsV2> context, string molliePaymentId, string reason)
         {
