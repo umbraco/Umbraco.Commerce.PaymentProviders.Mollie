@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Net;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Http;
@@ -8,6 +9,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Extensions.Primitives;
 using Mollie.Api.Client;
+using Mollie.Api.Models;
 using Mollie.Api.Models.Capture.Request;
 using Mollie.Api.Models.Order.Response;
 using Mollie.Api.Models.Payment;
@@ -32,6 +34,7 @@ namespace Umbraco.Commerce.PaymentProviders.Mollie
     {
         private readonly ILogger<MollieOneTimePaymentProviderV2> _logger;
         private const string MollieFailureReasonQueryParam = "mollieFailureReason";
+        private const string MolliePaymentIdProperty = "molliePaymentId";
 
         public MollieOneTimePaymentProviderV2(
             UmbracoCommerceContext ctx,
@@ -147,7 +150,7 @@ namespace Umbraco.Commerce.PaymentProviders.Mollie
             });
 
             // Create the payment
-            using var molliePaymentClient = new PaymentClient(ctx.Settings.TestMode ? ctx.Settings.TestApiKey : ctx.Settings.LiveApiKey);
+            using PaymentClient molliePaymentClient = CreatePaymentClient(ctx.Settings.TestMode ? ctx.Settings.TestApiKey : ctx.Settings.LiveApiKey);
             var mollieOrderAddress = new PaymentAddressDetails
             {
                 GivenName = ctx.Order.CustomerInfo.FirstName,
@@ -397,6 +400,18 @@ namespace Umbraco.Commerce.PaymentProviders.Mollie
                 }
             }
 
+            // The previous payment is cancelled first so a customer can't pay on it. A failure here must not stop checkout.
+            try
+            {
+                await CancelStoredPaymentAsync(ctx, cancellationToken);
+            }
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+            {
+                _logger.Warn("Failed to cancel the previous Mollie payment for order {OrderNumber} ({ProviderAlias}) before creating a new one", ctx.Order.OrderNumber, Alias);
+                // The exception text can carry the payment id in the request URL, so it is only logged at Debug.
+                _logger.Debug("Mollie payment {MolliePaymentId} for order {OrderNumber} could not be cancelled: {Error}", ctx.Order.Properties[MolliePaymentIdProperty]?.Value, ctx.Order.OrderNumber, ex);
+            }
+
             PaymentResponse molliePaymentResult = (await molliePaymentClient.CreatePaymentAsync(molliePaymentRequest, false, cancellationToken)).EnsureSuccess();
             return new PaymentFormResult
             {
@@ -408,6 +423,76 @@ namespace Umbraco.Commerce.PaymentProviders.Mollie
                     { "molliePaymentMethod", molliePaymentResult.Method ?? string.Empty },
                 },
             };
+        }
+
+        public override async Task CloseOpenPaymentAsync(PaymentProviderContext<MollieOneTimeSettingsV2> context, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(context);
+
+            await CancelStoredPaymentAsync(context, cancellationToken);
+        }
+
+        /// <summary>
+        /// Creates the client used by the payment-closing calls. Tests replace it to supply a stub HTTP handler.
+        /// </summary>
+        internal virtual PaymentClient CreatePaymentClient(string apiKey) => new(apiKey);
+
+        // Cancels the payment stored on the order, where Mollie allows it. Settings supply the API key.
+        private async Task CancelStoredPaymentAsync(PaymentProviderContext<MollieOneTimeSettingsV2> context, CancellationToken cancellationToken)
+        {
+            string? molliePaymentId = context.Order.Properties[MolliePaymentIdProperty]?.Value;
+            if (string.IsNullOrWhiteSpace(molliePaymentId))
+            {
+                return;
+            }
+
+            // The id is sent as one path segment. Mollie.Api doesn't escape it, and a dot segment would be
+            // resolved away by the URI layer and move the request elsewhere, so it is refused outright.
+            if (molliePaymentId is "." or "..")
+            {
+                throw new ArgumentException("Mollie payment id is not a valid path segment.", nameof(context));
+            }
+
+            string pathSegment = Uri.EscapeDataString(molliePaymentId);
+
+            using PaymentClient molliePaymentClient = CreatePaymentClient(context.Settings.TestMode ? context.Settings.TestApiKey : context.Settings.LiveApiKey);
+
+            MollieResult<PaymentResponse> getResult = await molliePaymentClient.GetPaymentAsync(pathSegment, cancellationToken: cancellationToken);
+            if (IsNotFound(getResult))
+            {
+                // Documented: "No entity with this ID exists".
+                LogNothingToCancel(context, molliePaymentId, "Mollie has no such payment");
+                return;
+            }
+
+            PaymentResponse molliePayment = getResult.EnsureSuccess();
+            if (molliePayment.IsCancelable is not true)
+            {
+                LogNothingToCancel(context, molliePaymentId, "the payment can no longer be cancelled");
+                return;
+            }
+
+            MollieResult cancelResult = await molliePaymentClient.CancelPaymentAsync(pathSegment, cancellationToken: cancellationToken);
+            if (IsNotFoundOrUnprocessable(cancelResult))
+            {
+                // Documented: 404 "No entity with this ID exists", 422 "...a payment that can no longer be canceled".
+                LogNothingToCancel(context, molliePaymentId, "Mollie answered that the payment can't be cancelled");
+                return;
+            }
+
+            cancelResult.EnsureSuccess();
+        }
+
+        // The status is nullable ("if available"). A result without one is not "nothing to cancel", so its failure surfaces.
+        internal static bool IsNotFound(MollieResult result) => result.HttpStatusCode == HttpStatusCode.NotFound;
+
+        internal static bool IsNotFoundOrUnprocessable(MollieResult result)
+            => result.HttpStatusCode is HttpStatusCode.NotFound or HttpStatusCode.UnprocessableEntity;
+
+        private void LogNothingToCancel(PaymentProviderContext<MollieOneTimeSettingsV2> context, string molliePaymentId, string reason)
+        {
+            _logger.Info("The previous Mollie payment for order {OrderNumber} ({ProviderAlias}) was not cancelled: {Reason}", context.Order.OrderNumber, Alias, reason);
+            _logger.Debug("Mollie payment {MolliePaymentId} for order {OrderNumber} was not cancelled: {Reason}", molliePaymentId, context.Order.OrderNumber, reason);
         }
 
         public override async Task<CallbackResult> ProcessCallbackAsync(PaymentProviderContext<MollieOneTimeSettingsV2> context, CancellationToken cancellationToken = default)
