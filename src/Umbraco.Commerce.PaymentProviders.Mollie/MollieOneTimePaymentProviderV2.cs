@@ -1,7 +1,7 @@
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.Linq;
+using System.Net;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Http;
@@ -9,6 +9,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Extensions.Primitives;
 using Mollie.Api.Client;
+using Mollie.Api.Models;
 using Mollie.Api.Models.Capture.Request;
 using Mollie.Api.Models.Order.Response;
 using Mollie.Api.Models.Payment;
@@ -33,6 +34,7 @@ namespace Umbraco.Commerce.PaymentProviders.Mollie
     {
         private readonly ILogger<MollieOneTimePaymentProviderV2> _logger;
         private const string MollieFailureReasonQueryParam = "mollieFailureReason";
+        private const string MolliePaymentIdProperty = "molliePaymentId";
 
         public MollieOneTimePaymentProviderV2(
             UmbracoCommerceContext ctx,
@@ -126,10 +128,10 @@ namespace Umbraco.Commerce.PaymentProviders.Mollie
                     Description = name,
                     Type = isDiscount ? MollieOrderLineType.Discount : MollieOrderLineType.Surcharge,
                     Quantity = quantity,
-                    UnitPrice = new MollieAmount(currency.Code, price.WithTax),
-                    VatRate = (taxRate * 100).ToString("0.00", CultureInfo.InvariantCulture),
-                    VatAmount = new MollieAmount(currency.Code, price.Tax * quantity),
-                    TotalAmount = new MollieAmount(currency.Code, price.WithTax * quantity),
+                    UnitPrice = MollieAmounts.Create(currency.Code, price.WithTax),
+                    VatRate = MollieAmounts.ToVatRate(taxRate),
+                    VatAmount = MollieAmounts.Create(currency.Code, price.Tax * quantity),
+                    TotalAmount = MollieAmounts.Create(currency.Code, price.WithTax * quantity),
                 });
             });
 
@@ -148,7 +150,7 @@ namespace Umbraco.Commerce.PaymentProviders.Mollie
             });
 
             // Create the payment
-            using var molliePaymentClient = new PaymentClient(ctx.Settings.TestMode ? ctx.Settings.TestApiKey : ctx.Settings.LiveApiKey);
+            using PaymentClient molliePaymentClient = CreatePaymentClient(ctx.Settings.TestMode ? ctx.Settings.TestApiKey : ctx.Settings.LiveApiKey);
             var mollieOrderAddress = new PaymentAddressDetails
             {
                 GivenName = ctx.Order.CustomerInfo.FirstName,
@@ -199,10 +201,10 @@ namespace Umbraco.Commerce.PaymentProviders.Mollie
                             Sku = orderLine.Sku,
                             Description = orderLine.Name,
                             Quantity = (int)orderLine.Quantity,
-                            UnitPrice = new MollieAmount(currency.Code, parentOwnWithTax),
-                            VatRate = (orderLine.TaxRate.Value * 100).ToString("0.00", CultureInfo.InvariantCulture),
-                            VatAmount = new MollieAmount(currency.Code, parentOwnTax),
-                            TotalAmount = new MollieAmount(currency.Code, parentOwnWithTax),
+                            UnitPrice = MollieAmounts.Create(currency.Code, parentOwnWithTax),
+                            VatRate = MollieAmounts.ToVatRate(orderLine.TaxRate.Value),
+                            VatAmount = MollieAmounts.Create(currency.Code, parentOwnTax),
+                            TotalAmount = MollieAmounts.Create(currency.Code, parentOwnWithTax),
                             Type = !string.IsNullOrWhiteSpace(ctx.Settings.OrderLineProductTypePropertyAlias)
                                 ? orderLine.Properties[ctx.Settings.OrderLineProductTypePropertyAlias]
                                 : MollieOrderLineType.Physical,
@@ -216,10 +218,10 @@ namespace Umbraco.Commerce.PaymentProviders.Mollie
                             Sku = subLine.Sku ?? orderLine.Sku,
                             Description = subLine.Name,
                             Quantity = (int)subLine.Quantity,
-                            UnitPrice = new MollieAmount(currency.Code, subLine.UnitPrice.WithoutAdjustments.WithTax),
-                            VatRate = (subLine.TaxRate.Value * 100).ToString("0.00", CultureInfo.InvariantCulture),
-                            VatAmount = new MollieAmount(currency.Code, subLine.TotalPrice.WithoutAdjustments.Tax),
-                            TotalAmount = new MollieAmount(currency.Code, subLine.TotalPrice.WithoutAdjustments.WithTax),
+                            UnitPrice = MollieAmounts.Create(currency.Code, subLine.UnitPrice.WithoutAdjustments.WithTax),
+                            VatRate = MollieAmounts.ToVatRate(subLine.TaxRate.Value),
+                            VatAmount = MollieAmounts.Create(currency.Code, subLine.TotalPrice.WithoutAdjustments.Tax),
+                            TotalAmount = MollieAmounts.Create(currency.Code, subLine.TotalPrice.WithoutAdjustments.WithTax),
                             Type = MollieOrderLineType.Physical,
                         });
                     }
@@ -234,10 +236,10 @@ namespace Umbraco.Commerce.PaymentProviders.Mollie
                         Sku = orderLine.Sku,
                         Description = orderLine.Name,
                         Quantity = (int)orderLine.Quantity,
-                        UnitPrice = new MollieAmount(currency.Code, orderLine.UnitPrice.WithoutAdjustments.WithTax),
-                        VatRate = (orderLine.TaxRate.Value * 100).ToString("0.00", CultureInfo.InvariantCulture),
-                        VatAmount = new MollieAmount(currency.Code, orderLine.TotalPrice.WithoutAdjustments.Tax),
-                        TotalAmount = new MollieAmount(currency.Code, orderLine.TotalPrice.WithoutAdjustments.WithTax),
+                        UnitPrice = MollieAmounts.Create(currency.Code, orderLine.UnitPrice.WithoutAdjustments.WithTax),
+                        VatRate = MollieAmounts.ToVatRate(orderLine.TaxRate.Value),
+                        VatAmount = MollieAmounts.Create(currency.Code, orderLine.TotalPrice.WithoutAdjustments.Tax),
+                        TotalAmount = MollieAmounts.Create(currency.Code, orderLine.TotalPrice.WithoutAdjustments.WithTax),
                         Type = !string.IsNullOrWhiteSpace(ctx.Settings.OrderLineProductTypePropertyAlias)
                             ? orderLine.Properties[ctx.Settings.OrderLineProductTypePropertyAlias]
                             : MollieOrderLineType.Physical,
@@ -280,10 +282,10 @@ namespace Umbraco.Commerce.PaymentProviders.Mollie
                     Description = name,
                     Type = MollieOrderLineType.Surcharge,
                     Quantity = 1,
-                    UnitPrice = new MollieAmount(currency.Code, ctx.Order.PaymentInfo.TotalPrice.WithoutAdjustments.WithTax),
-                    VatRate = (ctx.Order.PaymentInfo.TaxRate.Value * 100).ToString("0.00", CultureInfo.InvariantCulture),
-                    VatAmount = new MollieAmount(currency.Code, ctx.Order.PaymentInfo.TotalPrice.Value.Tax),
-                    TotalAmount = new MollieAmount(currency.Code, ctx.Order.PaymentInfo.TotalPrice.Value.WithTax),
+                    UnitPrice = MollieAmounts.Create(currency.Code, ctx.Order.PaymentInfo.TotalPrice.WithoutAdjustments.WithTax),
+                    VatRate = MollieAmounts.ToVatRate(ctx.Order.PaymentInfo.TaxRate.Value),
+                    VatAmount = MollieAmounts.Create(currency.Code, ctx.Order.PaymentInfo.TotalPrice.Value.Tax),
+                    TotalAmount = MollieAmounts.Create(currency.Code, ctx.Order.PaymentInfo.TotalPrice.Value.WithTax),
                 };
 
                 molliePaymentLines.Add(paymentOrderLine);
@@ -305,10 +307,10 @@ namespace Umbraco.Commerce.PaymentProviders.Mollie
                     Description = name,
                     Type = MollieOrderLineType.ShippingFee,
                     Quantity = 1,
-                    UnitPrice = new MollieAmount(currency.Code, ctx.Order.ShippingInfo.TotalPrice.WithoutAdjustments.WithTax),
-                    VatRate = (ctx.Order.ShippingInfo.TaxRate.Value * 100).ToString("0.00", CultureInfo.InvariantCulture),
-                    VatAmount = new MollieAmount(currency.Code, ctx.Order.ShippingInfo.TotalPrice.Value.Tax),
-                    TotalAmount = new MollieAmount(currency.Code, ctx.Order.ShippingInfo.TotalPrice.Value.WithTax),
+                    UnitPrice = MollieAmounts.Create(currency.Code, ctx.Order.ShippingInfo.TotalPrice.WithoutAdjustments.WithTax),
+                    VatRate = MollieAmounts.ToVatRate(ctx.Order.ShippingInfo.TaxRate.Value),
+                    VatAmount = MollieAmounts.Create(currency.Code, ctx.Order.ShippingInfo.TotalPrice.Value.Tax),
+                    TotalAmount = MollieAmounts.Create(currency.Code, ctx.Order.ShippingInfo.TotalPrice.Value.WithTax),
                 };
 
                 molliePaymentLines.Add(shippingOrderLine);
@@ -337,10 +339,10 @@ namespace Umbraco.Commerce.PaymentProviders.Mollie
                         Description = "Gift Card - " + giftCard.GiftCardCode,
                         Type = MollieOrderLineType.GiftCard,
                         Quantity = 1,
-                        UnitPrice = new MollieAmount(currency.Code, giftCard.Amount.Value),
-                        VatRate = "0.00",
-                        VatAmount = new MollieAmount(currency.Code, 0m),
-                        TotalAmount = new MollieAmount(currency.Code, giftCard.Amount.Value),
+                        UnitPrice = MollieAmounts.Create(currency.Code, giftCard.Amount.Value),
+                        VatRate = MollieAmounts.ToVatRate(0m),
+                        VatAmount = MollieAmounts.Create(currency.Code, 0m),
+                        TotalAmount = MollieAmounts.Create(currency.Code, giftCard.Amount.Value),
                     });
                 }
             }
@@ -359,17 +361,17 @@ namespace Umbraco.Commerce.PaymentProviders.Mollie
                         Description = "Transaction " + (isDiscount ? "Discount" : "Fee") + " - " + adjustment.Name,
                         Type = isDiscount ? MollieOrderLineType.Discount : MollieOrderLineType.Surcharge,
                         Quantity = 1,
-                        UnitPrice = new MollieAmount(currency.Code, adjustment.Amount.Value),
-                        VatRate = "0.00",
-                        VatAmount = new MollieAmount(currency.Code, 0m),
-                        TotalAmount = new MollieAmount(currency.Code, adjustment.Amount.Value),
+                        UnitPrice = MollieAmounts.Create(currency.Code, adjustment.Amount.Value),
+                        VatRate = MollieAmounts.ToVatRate(0m),
+                        VatAmount = MollieAmounts.Create(currency.Code, 0m),
+                        TotalAmount = MollieAmounts.Create(currency.Code, adjustment.Amount.Value),
                     });
                 }
             }
 
             var molliePaymentRequest = new PaymentRequest
             {
-                Amount = new MollieAmount(currency.Code.ToUpperInvariant(), ctx.Order.TransactionAmount.Value),
+                Amount = MollieAmounts.Create(currency.Code.ToUpperInvariant(), ctx.Order.TransactionAmount.Value),
                 Description = ctx.Order.OrderNumber,
                 Lines = molliePaymentLines,
                 Metadata = ctx.Order.GenerateOrderReference(),
@@ -398,7 +400,19 @@ namespace Umbraco.Commerce.PaymentProviders.Mollie
                 }
             }
 
-            PaymentResponse molliePaymentResult = await molliePaymentClient.CreatePaymentAsync(molliePaymentRequest, false, cancellationToken);
+            // The previous payment is cancelled first so a customer can't pay on it. A failure here must not stop checkout.
+            try
+            {
+                await CancelStoredPaymentAsync(ctx, cancellationToken);
+            }
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+            {
+                _logger.Warn("Failed to cancel the previous Mollie payment for order {OrderNumber} ({ProviderAlias}) before creating a new one", ctx.Order.OrderNumber, Alias);
+                // The exception text can carry the payment id in the request URL, so it is only logged at Debug.
+                _logger.Debug("Mollie payment {MolliePaymentId} for order {OrderNumber} could not be cancelled: {Error}", ctx.Order.Properties[MolliePaymentIdProperty]?.Value, ctx.Order.OrderNumber, ex);
+            }
+
+            PaymentResponse molliePaymentResult = (await molliePaymentClient.CreatePaymentAsync(molliePaymentRequest, false, cancellationToken)).EnsureSuccess();
             return new PaymentFormResult
             {
                 Form = new PaymentForm(molliePaymentResult.Links.Checkout!.Href, PaymentFormMethod.Get),
@@ -409,6 +423,76 @@ namespace Umbraco.Commerce.PaymentProviders.Mollie
                     { "molliePaymentMethod", molliePaymentResult.Method ?? string.Empty },
                 },
             };
+        }
+
+        public override async Task CloseOpenPaymentAsync(PaymentProviderContext<MollieOneTimeSettingsV2> context, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(context);
+
+            await CancelStoredPaymentAsync(context, cancellationToken);
+        }
+
+        /// <summary>
+        /// Creates the client used by the payment-closing calls. Tests replace it to supply a stub HTTP handler.
+        /// </summary>
+        internal virtual PaymentClient CreatePaymentClient(string apiKey) => new(apiKey);
+
+        // Cancels the payment stored on the order, where Mollie allows it. Settings supply the API key.
+        private async Task CancelStoredPaymentAsync(PaymentProviderContext<MollieOneTimeSettingsV2> context, CancellationToken cancellationToken)
+        {
+            string? molliePaymentId = context.Order.Properties[MolliePaymentIdProperty]?.Value;
+            if (string.IsNullOrWhiteSpace(molliePaymentId))
+            {
+                return;
+            }
+
+            // The id is sent as one path segment. Mollie.Api doesn't escape it, and a dot segment would be
+            // resolved away by the URI layer and move the request elsewhere, so it is refused outright.
+            if (molliePaymentId is "." or "..")
+            {
+                throw new ArgumentException("Mollie payment id is not a valid path segment.", nameof(context));
+            }
+
+            string pathSegment = Uri.EscapeDataString(molliePaymentId);
+
+            using PaymentClient molliePaymentClient = CreatePaymentClient(context.Settings.TestMode ? context.Settings.TestApiKey : context.Settings.LiveApiKey);
+
+            MollieResult<PaymentResponse> getResult = await molliePaymentClient.GetPaymentAsync(pathSegment, cancellationToken: cancellationToken);
+            if (IsNotFound(getResult))
+            {
+                // Documented: "No entity with this ID exists".
+                LogNothingToCancel(context, molliePaymentId, "Mollie has no such payment");
+                return;
+            }
+
+            PaymentResponse molliePayment = getResult.EnsureSuccess();
+            if (molliePayment.IsCancelable is not true)
+            {
+                LogNothingToCancel(context, molliePaymentId, "the payment can no longer be cancelled");
+                return;
+            }
+
+            MollieResult cancelResult = await molliePaymentClient.CancelPaymentAsync(pathSegment, cancellationToken: cancellationToken);
+            if (IsNotFoundOrUnprocessable(cancelResult))
+            {
+                // Documented: 404 "No entity with this ID exists", 422 "...a payment that can no longer be canceled".
+                LogNothingToCancel(context, molliePaymentId, "Mollie answered that the payment can't be cancelled");
+                return;
+            }
+
+            cancelResult.EnsureSuccess();
+        }
+
+        // The status is nullable ("if available"). A result without one is not "nothing to cancel", so its failure surfaces.
+        internal static bool IsNotFound(MollieResult result) => result.HttpStatusCode == HttpStatusCode.NotFound;
+
+        internal static bool IsNotFoundOrUnprocessable(MollieResult result)
+            => result.HttpStatusCode is HttpStatusCode.NotFound or HttpStatusCode.UnprocessableEntity;
+
+        private void LogNothingToCancel(PaymentProviderContext<MollieOneTimeSettingsV2> context, string molliePaymentId, string reason)
+        {
+            _logger.Info("The previous Mollie payment for order {OrderNumber} ({ProviderAlias}) was not cancelled: {Reason}", context.Order.OrderNumber, Alias, reason);
+            _logger.Debug("Mollie payment {MolliePaymentId} for order {OrderNumber} was not cancelled: {Reason}", molliePaymentId, context.Order.OrderNumber, reason);
         }
 
         public override async Task<CallbackResult> ProcessCallbackAsync(PaymentProviderContext<MollieOneTimeSettingsV2> context, CancellationToken cancellationToken = default)
@@ -433,7 +517,7 @@ namespace Umbraco.Commerce.PaymentProviders.Mollie
             _logger.Debug("ProcessRedirectCallbackAsync - molliePaymentId: {molliePaymentId}", molliePaymentId);
             using (var molliePaymentClient = new PaymentClient(ctx.Settings.TestMode ? ctx.Settings.TestApiKey : ctx.Settings.LiveApiKey))
             {
-                PaymentResponse molliePayment = await molliePaymentClient.GetPaymentAsync(molliePaymentId, includeRemainderDetails: true, cancellationToken: cancellationToken);
+                PaymentResponse molliePayment = (await molliePaymentClient.GetPaymentAsync(molliePaymentId, includeRemainderDetails: true, cancellationToken: cancellationToken)).EnsureSuccess();
                 Core.Models.PaymentStatus paymentStatus = GetPaymentStatus(molliePayment);
                 if (paymentStatus == Core.Models.PaymentStatus.Error)
                 {
@@ -454,7 +538,7 @@ namespace Umbraco.Commerce.PaymentProviders.Mollie
                     {
                         result.TransactionInfo = new TransactionInfo
                         {
-                            AmountAuthorized = decimal.Parse(molliePayment.Amount.Value, CultureInfo.InvariantCulture),
+                            AmountAuthorized = molliePayment.Amount.Value,
                             TransactionFee = 0m,
                             TransactionId = molliePaymentId,
                             PaymentStatus = Core.Models.PaymentStatus.PendingExternalSystem,
@@ -483,7 +567,7 @@ namespace Umbraco.Commerce.PaymentProviders.Mollie
 
 
             using var molliePaymentClient = new PaymentClient(ctx.Settings.TestMode ? ctx.Settings.TestApiKey : ctx.Settings.LiveApiKey);
-            PaymentResponse molliePayment = await molliePaymentClient.GetPaymentAsync(molliePaymentId, cancellationToken: cancellationToken);
+            PaymentResponse molliePayment = (await molliePaymentClient.GetPaymentAsync(molliePaymentId, cancellationToken: cancellationToken)).EnsureSuccess();
             Core.Models.PaymentStatus paymentStatus = GetPaymentStatus(molliePayment);
 
             _logger.Debug("ProcessWebhookCallbackAsync - molliePaymentId: {molliePaymentId}; molliePayment.Status: {molliePaymentStatus};", molliePaymentId, molliePayment.Status);
@@ -498,7 +582,7 @@ namespace Umbraco.Commerce.PaymentProviders.Mollie
             return CallbackResult.Ok(
                 new TransactionInfo
                 {
-                    AmountAuthorized = decimal.Parse(molliePayment.Amount.Value, CultureInfo.InvariantCulture),
+                    AmountAuthorized = molliePayment.Amount.Value,
                     TransactionFee = 0m,
                     TransactionId = molliePaymentId,
                     PaymentStatus = paymentStatus,
@@ -514,7 +598,7 @@ namespace Umbraco.Commerce.PaymentProviders.Mollie
         {
             string molliePaymentId = await GetMolliePaymentIdAsync(context, cancellationToken);
             using var molliePaymentClient = new PaymentClient(context.Settings.TestMode ? context.Settings.TestApiKey : context.Settings.LiveApiKey);
-            PaymentResponse molliePayment = await molliePaymentClient.GetPaymentAsync(molliePaymentId, cancellationToken: cancellationToken);
+            PaymentResponse molliePayment = (await molliePaymentClient.GetPaymentAsync(molliePaymentId, cancellationToken: cancellationToken)).EnsureSuccess();
 
             return new ApiResult
             {
@@ -530,9 +614,9 @@ namespace Umbraco.Commerce.PaymentProviders.Mollie
         {
             string molliePaymentId = await GetMolliePaymentIdAsync(ctx, cancellationToken);
             using var molliePaymentClient = new PaymentClient(ctx.Settings.TestMode ? ctx.Settings.TestApiKey : ctx.Settings.LiveApiKey);
-            await molliePaymentClient.CancelPaymentAsync(molliePaymentId, cancellationToken: cancellationToken);
+            (await molliePaymentClient.CancelPaymentAsync(molliePaymentId, cancellationToken: cancellationToken)).EnsureSuccess();
 
-            PaymentResponse mollieOrder = await molliePaymentClient.GetPaymentAsync(molliePaymentId, cancellationToken: cancellationToken);
+            PaymentResponse mollieOrder = (await molliePaymentClient.GetPaymentAsync(molliePaymentId, cancellationToken: cancellationToken)).EnsureSuccess();
 
             return new ApiResult
             {
@@ -555,13 +639,13 @@ namespace Umbraco.Commerce.PaymentProviders.Mollie
             string molliePaymentId = await GetMolliePaymentIdAsync(context, cancellationToken);
             CurrencyReadOnly currency = await Context.Services.CurrencyService.GetCurrencyAsync(context.Order.CurrencyId);
             using var mollieRefundClient = new RefundClient(context.Settings.TestMode ? context.Settings.TestApiKey : context.Settings.LiveApiKey);
-            RefundResponse refundResponse = await mollieRefundClient.CreatePaymentRefundAsync(
+            RefundResponse refundResponse = (await mollieRefundClient.CreatePaymentRefundAsync(
                 molliePaymentId,
                 new MollieRefundRequest
                 {
-                    Amount = new MollieAmount(currency.Code, refundRequest.RefundAmount),
+                    Amount = MollieAmounts.Create(currency.Code, refundRequest.RefundAmount),
                 },
-                cancellationToken);
+                cancellationToken)).EnsureSuccess();
 
             if (refundResponse.Status == RefundStatus.Failed)
             {
@@ -599,7 +683,7 @@ namespace Umbraco.Commerce.PaymentProviders.Mollie
 #pragma warning disable CS0618 // Type or member is obsolete
             using var mollieOrderClient = new OrderClient(context.Settings.TestMode ? context.Settings.TestApiKey : context.Settings.LiveApiKey);
 #pragma warning restore CS0618 // Type or member is obsolete
-            OrderResponse mollieOrder = await mollieOrderClient.GetOrderAsync(mollieOrderId, true, true, cancellationToken: cancellationToken);
+            OrderResponse mollieOrder = (await mollieOrderClient.GetOrderAsync(mollieOrderId, true, true, cancellationToken: cancellationToken)).EnsureSuccess();
             molliePaymentId = (mollieOrder.Embedded?.Payments ?? []).FirstOrDefault(x => x.Status == MolliePaymentStatus.Paid)?.Id;
 
             if (!string.IsNullOrEmpty(molliePaymentId))
@@ -621,16 +705,16 @@ namespace Umbraco.Commerce.PaymentProviders.Mollie
             CurrencyReadOnly currency = await Context.Services.CurrencyService.GetCurrencyAsync(ctx.Order.CurrencyId);
 
             using var mollieCaptureApi = new CaptureClient(ctx.Settings.TestMode ? ctx.Settings.TestApiKey : ctx.Settings.LiveApiKey);
-            await mollieCaptureApi.CreateCapture(
+            (await mollieCaptureApi.CreateCapture(
                 molliePaymentId,
                 new CaptureRequest
                 {
-                    Amount = new MollieAmount(currency.Code, captureAmount),
+                    Amount = MollieAmounts.Create(currency.Code, captureAmount),
                 },
-                cancellationToken);
+                cancellationToken)).EnsureSuccess();
 
             using var molliePaymentClient = new PaymentClient(ctx.Settings.TestMode ? ctx.Settings.TestApiKey : ctx.Settings.LiveApiKey);
-            PaymentResponse molliePayment = await molliePaymentClient.GetPaymentAsync(molliePaymentId, cancellationToken: cancellationToken);
+            PaymentResponse molliePayment = (await molliePaymentClient.GetPaymentAsync(molliePaymentId, cancellationToken: cancellationToken)).EnsureSuccess();
 
             // Payment methods that support multiple partial captures (e.g. cards with multicapture
             // enabled) leave the payment "authorized" with the remainder still open for a further
@@ -638,8 +722,8 @@ namespace Umbraco.Commerce.PaymentProviders.Mollie
             // rather than leave an open authorization Commerce doesn't know about.
             if (molliePayment.Status == MolliePaymentStatus.Authorized)
             {
-                await molliePaymentClient.ReleasePaymentAuthorization(molliePaymentId, cancellationToken: cancellationToken);
-                molliePayment = await molliePaymentClient.GetPaymentAsync(molliePaymentId, cancellationToken: cancellationToken);
+                (await molliePaymentClient.ReleasePaymentAuthorization(molliePaymentId, cancellationToken: cancellationToken)).EnsureSuccess();
+                molliePayment = (await molliePaymentClient.GetPaymentAsync(molliePaymentId, cancellationToken: cancellationToken)).EnsureSuccess();
             }
 
             return new ApiResult
@@ -682,8 +766,6 @@ namespace Umbraco.Commerce.PaymentProviders.Mollie
         }
 
         internal static decimal ParseMollieAmount(MollieAmount? amount)
-            => amount != null && !string.IsNullOrEmpty(amount.Value)
-                ? decimal.Parse(amount.Value, CultureInfo.InvariantCulture)
-                : 0m;
+            => amount?.Value ?? 0m;
     }
 }
